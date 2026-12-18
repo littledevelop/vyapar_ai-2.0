@@ -104,9 +104,22 @@ type Snapshot = {
 
 const TOKEN_KEY = "vyapar_access_token";
 const LANG_KEY = "vyapar_lang";
+const USER_KEY = "vyapar_user";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function storedDemoMode(): boolean {
+  const profile = localStorage.getItem(USER_KEY);
+  if (!profile) return false;
+  try {
+    const parsed: unknown = JSON.parse(profile);
+    return isRecord(parsed) && parsed.isDemo === true;
+  } catch (error) {
+    console.error("Unable to read the saved account profile:", error);
+    return false;
+  }
 }
 
 function today(): string {
@@ -229,6 +242,7 @@ function isVoiceDraft(value: unknown): value is VoiceDraft {
 }
 
 export default function Operations() {
+  const [isDemo] = useState(storedDemoMode);
   const [language, setLanguage] = useState<Language>(() => {
     const savedLanguage = localStorage.getItem(LANG_KEY);
     return savedLanguage === "EN" ||
@@ -828,6 +842,15 @@ export default function Operations() {
             className="mb-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-medium text-emerald-800"
           >
             {notice}
+          </p>
+        )}
+        {isDemo && (
+          <p
+            role="status"
+            className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900"
+          >
+            Read-only demo workspace. You can explore cash flow and inventory,
+            but changes cannot be saved.
           </p>
         )}
         {loading ? (

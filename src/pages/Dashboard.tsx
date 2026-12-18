@@ -69,6 +69,7 @@ type UserProfile = {
 type AuthUser = UserProfile & {
   email: string;
   isLoggedIn: boolean;
+  isDemo: boolean;
 };
 
 const DashboardCharts = lazy(() => import("./DashboardCharts"));
@@ -463,7 +464,8 @@ function parseAuthResult(value: unknown): {
     typeof user.id !== "string" ||
     typeof user.name !== "string" ||
     typeof user.businessName !== "string" ||
-    typeof user.email !== "string"
+    typeof user.email !== "string" ||
+    (user.isDemo !== undefined && typeof user.isDemo !== "boolean")
   ) {
     throw new Error("The server returned invalid account details.");
   }
@@ -475,6 +477,7 @@ function parseAuthResult(value: unknown): {
       businessName: user.businessName,
       email: user.email,
       isLoggedIn: true,
+      isDemo: user.isDemo === true,
     },
   };
 }
@@ -922,7 +925,8 @@ export default function Home() {
           typeof apiUser.id !== "string" ||
           typeof apiUser.name !== "string" ||
           typeof apiUser.businessName !== "string" ||
-          typeof apiUser.email !== "string"
+          typeof apiUser.email !== "string" ||
+          (apiUser.isDemo !== undefined && typeof apiUser.isDemo !== "boolean")
         ) {
           throw new Error("Account details from the server are invalid.");
         }
@@ -932,6 +936,7 @@ export default function Home() {
           businessName: apiUser.businessName,
           email: apiUser.email,
           isLoggedIn: true,
+          isDemo: apiUser.isDemo === true,
         };
         if (!active) return;
         setAuthUser(user);
@@ -2333,6 +2338,15 @@ export default function Home() {
         id="top"
         className="mx-auto max-w-6xl space-y-10 px-4 py-8 sm:py-12"
       >
+        {activeProfile?.isDemo && (
+          <p
+            role="status"
+            className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-900"
+          >
+            Read-only demo workspace. You can explore the sample business data,
+            but changes cannot be saved.
+          </p>
+        )}
         <section className="rounded-3xl bg-white p-6 shadow-lg shadow-slate-200/60 sm:p-10">
           <p className="mb-2 text-sm font-semibold text-[#1E3A8A]">
             {t.tagline}
