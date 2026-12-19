@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
 import { Link } from "react-router-dom";
 import { hasRecordedCosts, summarizeFinancialActivities } from "../lib/finance";
 import { apiUrl } from "../lib/api";
@@ -6,14 +12,19 @@ import {
   ArrowDownRight,
   ArrowLeft,
   ArrowUpRight,
+  CheckCircle2,
+  Landmark,
   Mic,
   PackagePlus,
   ReceiptText,
   Send,
   Sparkles,
+  Upload,
 } from "lucide-react";
 
 type Kind = "SALE" | "PURCHASE" | "EXPENSE";
+type BankFlowKind = "BANK_IN" | "BANK_OUT";
+type ActivityKind = Kind | BankFlowKind;
 type Language = "EN" | "HI" | "GU";
 type Period = "day" | "week" | "month";
 
@@ -23,16 +34,21 @@ type Product = {
   unit: string;
   openingStock: number;
   lowStockAt: number;
+  unitCost: number | null;
+  salePrice: number | null;
 };
 
 type Transaction = {
   id: number;
-  kind: Kind;
+  kind: ActivityKind;
   amount: number;
   description: string;
   date: string;
   productId: number | null;
   quantity: number | null;
+  unitPrice: number | null;
+  costBasis: number | null;
+  isBankImport: boolean;
 };
 
 type Bill = {
@@ -68,13 +84,23 @@ type VoiceDraft = {
 
 type Activity = {
   id: string;
-  kind: Kind;
+  kind: ActivityKind;
   amount: number;
   description: string;
   date: string;
 };
 
 type Snapshot = {
+  cashFlow: {
+    period: Period;
+    received: number;
+    paid: number;
+    closingCash: number;
+  };
+  bankFlow: {
+    received: number;
+    paid: number;
+  };
   totals: {
     sales: number;
     purchases: number;
@@ -94,12 +120,111 @@ type Snapshot = {
     stock: number;
     unit: string;
     lowStockAt: number;
+    unitCost: number | null;
+    salePrice: number | null;
   }>;
   productPerformance: Array<{
     name: string;
     quantitySold: number;
     salesRevenue: number;
+    grossProfit: number | null;
+    unitCost: number | null;
+    salePrice: number | null;
   }>;
+};
+
+type SnapshotCore = Omit<Snapshot, "cashFlow" | "bankFlow">;
+
+type StatementRow = {
+  rowNumber: number;
+  date: string;
+  description: string;
+  amount: number;
+  kind: ActivityKind;
+  direction: BankFlowKind;
+  include: boolean;
+  alreadyImported: boolean;
+};
+
+type ParsedStatementPreviewRow = Omit<
+  StatementRow,
+  "direction" | "include" | "alreadyImported"
+> & {
+  kind: BankFlowKind;
+};
+
+type StatementPreview = {
+  batchId: string;
+  rows: ParsedStatementPreviewRow[];
+  ocrConfidence: number | null;
+  ocrWarning: string | null;
+  duplicateRows: {
+    rowNumber: number;
+    kind: ActivityKind;
+  }[];
+  duplicateCount: number;
+};
+
+type MunimBriefCopy = {
+  eyebrow: string;
+  title: string;
+  period: Record<Period, string>;
+  summary: (
+    period: string,
+    received: string,
+    paid: string,
+    closingCash: string,
+  ) => string;
+  stockHeading: string;
+  lowStockTitle: (count: number) => string;
+  noProducts: string;
+  healthyStock: (count: number) => string;
+  reviewStock: string;
+  manageStock: string;
+};
+
+const munimBriefCopy: Record<Language, MunimBriefCopy> = {
+  EN: {
+    eyebrow: "YOUR MUNIM'S NOTE",
+    title: "A clear closeout, at a glance",
+    period: { day: "Today", week: "This week", month: "This month" },
+    summary: (period, received, paid, closingCash) =>
+      `${period}: ${received} in, ${paid} out. Closing cash ${closingCash}.`,
+    stockHeading: "STOCK WATCH",
+    lowStockTitle: (count) =>
+      `${count} item${count === 1 ? "" : "s"} need a restock check`,
+    noProducts: "Add a product to start getting low-stock alerts.",
+    healthyStock: (count) =>
+      `All ${count} tracked product${count === 1 ? " is" : "s are"} above the alert level.`,
+    reviewStock: "Review stock",
+    manageStock: "Add products",
+  },
+  HI: {
+    eyebrow: "आज का मुनीम नोट",
+    title: "दुकान का साफ़ हिसाब, एक नज़र में",
+    period: { day: "आज", week: "इस सप्ताह", month: "इस महीने" },
+    summary: (period, received, paid, closingCash) =>
+      `${period}: ${received} आए, ${paid} गए। बंद नकद ${closingCash}।`,
+    stockHeading: "स्टॉक पर नज़र",
+    lowStockTitle: (count) => `${count} सामान में स्टॉक कम है`,
+    noProducts: "कम-स्टॉक अलर्ट के लिए पहला प्रोडक्ट जोड़ें।",
+    healthyStock: (count) => `${count} प्रोडक्ट अलर्ट सीमा से ऊपर हैं।`,
+    reviewStock: "स्टॉक देखें",
+    manageStock: "प्रोडक्ट जोड़ें",
+  },
+  GU: {
+    eyebrow: "આજનો મુનીમ અહેવાલ",
+    title: "દુકાનનો હિસાબ, એક નજરમાં",
+    period: { day: "આજે", week: "આ અઠવાડિયે", month: "આ મહિને" },
+    summary: (period, received, paid, closingCash) =>
+      `${period}: ${received} મળ્યા, ${paid} ચૂકવાયા. બંધ રોકડ ${closingCash}.`,
+    stockHeading: "સ્ટોક પર નજર",
+    lowStockTitle: (count) => `${count} વસ્તુઓમાં સ્ટોક ઓછો છે`,
+    noProducts: "લો-સ્ટોક એલર્ટ માટે પહેલું ઉત્પાદન ઉમેરો.",
+    healthyStock: (count) => `${count} ઉત્પાદન એલર્ટ મર્યાદા ઉપર છે.`,
+    reviewStock: "સ્ટોક તપાસો",
+    manageStock: "ઉત્પાદન ઉમેરો",
+  },
 };
 
 const TOKEN_KEY = "vyapar_access_token";
@@ -159,6 +284,13 @@ function kindFromCategory(category: Bill["category"]): Kind {
   return "EXPENSE";
 }
 
+function activityLabel(kind: ActivityKind): string {
+  if (kind === "SALE") return "Sale";
+  if (kind === "PURCHASE") return "Purchase";
+  if (kind === "EXPENSE") return "Expense";
+  return kind === "BANK_IN" ? "Bank received" : "Bank paid";
+}
+
 function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const token = sessionStorage.getItem(TOKEN_KEY);
   const headers = new Headers(init.headers);
@@ -185,7 +317,9 @@ function isOperationsData(value: unknown): value is OperationsData {
         typeof product.name === "string" &&
         typeof product.unit === "string" &&
         typeof product.openingStock === "number" &&
-        typeof product.lowStockAt === "number",
+        typeof product.lowStockAt === "number" &&
+        (typeof product.unitCost === "number" || product.unitCost === null) &&
+        (typeof product.salePrice === "number" || product.salePrice === null),
     ) &&
     value.transactions.every(
       (item) =>
@@ -193,12 +327,49 @@ function isOperationsData(value: unknown): value is OperationsData {
         typeof item.id === "number" &&
         (item.kind === "SALE" ||
           item.kind === "PURCHASE" ||
-          item.kind === "EXPENSE") &&
+          item.kind === "EXPENSE" ||
+          item.kind === "BANK_IN" ||
+          item.kind === "BANK_OUT") &&
         typeof item.amount === "number" &&
         typeof item.description === "string" &&
         typeof item.date === "string" &&
         (typeof item.productId === "number" || item.productId === null) &&
-        (typeof item.quantity === "number" || item.quantity === null),
+        (typeof item.quantity === "number" || item.quantity === null) &&
+        (typeof item.unitPrice === "number" || item.unitPrice === null) &&
+        (typeof item.costBasis === "number" || item.costBasis === null) &&
+        typeof item.isBankImport === "boolean",
+    )
+  );
+}
+
+function isStatementPreview(value: unknown): value is StatementPreview {
+  return (
+    isRecord(value) &&
+    typeof value.batchId === "string" &&
+    /^[a-f\d]{64}$/i.test(value.batchId) &&
+    (typeof value.ocrConfidence === "number" || value.ocrConfidence === null) &&
+    (typeof value.ocrWarning === "string" || value.ocrWarning === null) &&
+    typeof value.duplicateCount === "number" &&
+    Array.isArray(value.duplicateRows) &&
+    value.duplicateRows.every(
+      (row) =>
+        isRecord(row) &&
+        Number.isSafeInteger(row.rowNumber) &&
+        (row.kind === "SALE" ||
+          row.kind === "PURCHASE" ||
+          row.kind === "EXPENSE" ||
+          row.kind === "BANK_IN" ||
+          row.kind === "BANK_OUT"),
+    ) &&
+    Array.isArray(value.rows) &&
+    value.rows.every(
+      (row) =>
+        isRecord(row) &&
+        Number.isSafeInteger(row.rowNumber) &&
+        typeof row.date === "string" &&
+        typeof row.description === "string" &&
+        typeof row.amount === "number" &&
+        (row.kind === "BANK_IN" || row.kind === "BANK_OUT"),
     )
   );
 }
@@ -278,6 +449,22 @@ export default function Operations() {
   const [openingStock, setOpeningStock] = useState("0");
   const [unit, setUnit] = useState("");
   const [lowStockAt, setLowStockAt] = useState("5");
+  const [productUnitCost, setProductUnitCost] = useState("");
+  const [productSalePrice, setProductSalePrice] = useState("");
+  const [priceEdits, setPriceEdits] = useState<
+    Record<number, { unitCost: string; salePrice: string }>
+  >({});
+  const [priceSavingId, setPriceSavingId] = useState<number | null>(null);
+  const [unitPrice, setUnitPrice] = useState("");
+  const [statementRows, setStatementRows] = useState<StatementRow[]>([]);
+  const [statementBatchId, setStatementBatchId] = useState("");
+  const [statementConfidence, setStatementConfidence] = useState<number | null>(
+    null,
+  );
+  const [statementWarning, setStatementWarning] = useState("");
+  const [statementBusy, setStatementBusy] = useState(false);
+  const [statementImportBusy, setStatementImportBusy] = useState(false);
+  const [statementError, setStatementError] = useState("");
   const [transcript, setTranscript] = useState("");
   const [draft, setDraft] = useState<VoiceDraft | null>(null);
   const [voiceBusy, setVoiceBusy] = useState(false);
@@ -384,10 +571,10 @@ export default function Operations() {
     (item) => item.date >= startOfPeriod(period) && item.date <= today(),
   );
   const received = periodActivities
-    .filter((item) => item.kind === "SALE")
+    .filter((item) => item.kind === "SALE" || item.kind === "BANK_IN")
     .reduce((sum, item) => sum + item.amount, 0);
   const paid = periodActivities
-    .filter((item) => item.kind !== "SALE")
+    .filter((item) => item.kind !== "SALE" && item.kind !== "BANK_IN")
     .reduce((sum, item) => sum + item.amount, 0);
   const periodStartDate = startOfPeriod(period);
   const movementBetween = (from: string, to: string): number =>
@@ -395,7 +582,10 @@ export default function Operations() {
       .filter((item) => item.date >= from && item.date < to)
       .reduce(
         (sum, item) =>
-          sum + (item.kind === "SALE" ? item.amount : -item.amount),
+          sum +
+          (item.kind === "SALE" || item.kind === "BANK_IN"
+            ? item.amount
+            : -item.amount),
         0,
       );
   const openingCash =
@@ -406,11 +596,25 @@ export default function Operations() {
         movementBetween(periodStartDate, cashBalance.effectiveDate);
   const closingCash = openingCash + received - paid;
 
-  const snapshot = useMemo<Snapshot>(() => {
-    const financialSummary = summarizeFinancialActivities(activities);
+  const snapshotCore = useMemo<SnapshotCore>(() => {
+    const financialActivities = activities.filter(
+      (item): item is Activity & { kind: Kind } =>
+        item.kind === "SALE" ||
+        item.kind === "PURCHASE" ||
+        item.kind === "EXPENSE",
+    );
+    const financialSummary = summarizeFinancialActivities(financialActivities);
     const productSales = new Map<
       number,
-      { name: string; quantitySold: number; salesRevenue: number }
+      {
+        name: string;
+        quantitySold: number;
+        salesRevenue: number;
+        grossProfit: number;
+        hasUncostedSales: boolean;
+        unitCost: number | null;
+        salePrice: number | null;
+      }
     >();
     for (const transaction of transactions) {
       if (transaction.kind !== "SALE" || transaction.productId === null)
@@ -423,9 +627,19 @@ export default function Operations() {
         name: product.name,
         quantitySold: 0,
         salesRevenue: 0,
+        grossProfit: 0,
+        hasUncostedSales: false,
+        unitCost: product.unitCost,
+        salePrice: product.salePrice,
       };
       performance.quantitySold += transaction.quantity ?? 0;
       performance.salesRevenue += transaction.amount;
+      if (transaction.quantity === null || transaction.costBasis === null) {
+        performance.hasUncostedSales = true;
+      } else {
+        performance.grossProfit +=
+          transaction.amount - transaction.quantity * transaction.costBasis;
+      }
       productSales.set(product.id, performance);
     }
     return {
@@ -436,13 +650,215 @@ export default function Operations() {
         stock: stockFor(product, transactions),
         unit: product.unit,
         lowStockAt: product.lowStockAt,
+        unitCost: product.unitCost,
+        salePrice: product.salePrice,
       })),
       productPerformance: [...productSales.values()]
+        .map(({ hasUncostedSales, ...product }) => ({
+          ...product,
+          grossProfit: hasUncostedSales ? null : product.grossProfit,
+        }))
         .sort((a, b) => b.salesRevenue - a.salesRevenue)
         .slice(0, 50),
     };
   }, [activities, products, transactions]);
+  const bankImportedTransactions = transactions.filter(
+    (transaction) => transaction.isBankImport,
+  );
+  const snapshot: Snapshot = {
+    ...snapshotCore,
+    cashFlow: {
+      period,
+      received,
+      paid,
+      closingCash,
+    },
+    bankFlow: {
+      received: bankImportedTransactions
+        .filter(
+          (transaction) =>
+            transaction.kind === "SALE" || transaction.kind === "BANK_IN",
+        )
+        .reduce((sum, transaction) => sum + transaction.amount, 0),
+      paid: bankImportedTransactions
+        .filter(
+          (transaction) =>
+            transaction.kind !== "SALE" && transaction.kind !== "BANK_IN",
+        )
+        .reduce((sum, transaction) => sum + transaction.amount, 0),
+    },
+  };
   const hasFinancialCostData = hasRecordedCosts(snapshot);
+  const briefCopy = munimBriefCopy[language];
+  const lowStockProducts = snapshot.inventory.filter(
+    (product) => product.stock <= product.lowStockAt,
+  );
+  const stockStatus = lowStockProducts.length
+    ? briefCopy.lowStockTitle(lowStockProducts.length)
+    : snapshot.inventory.length
+      ? briefCopy.healthyStock(snapshot.inventory.length)
+      : briefCopy.noProducts;
+  const stockNames = lowStockProducts
+    .slice(0, 3)
+    .map((product) => `${product.name} (${product.stock} ${product.unit})`)
+    .join(" · ");
+  const additionalLowStockCount = lowStockProducts.length - 3;
+
+  const previewStatement = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ): Promise<void> => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setStatementError("");
+    setStatementRows([]);
+    setStatementBatchId("");
+    setStatementConfidence(null);
+    setStatementWarning("");
+    setStatementBusy(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const response = await apiFetch("/api/bank-statement/preview", {
+        method: "POST",
+        body: formData,
+      });
+      const body: unknown = await response.json();
+      if (
+        !response.ok ||
+        !isRecord(body) ||
+        body.success !== true ||
+        !isStatementPreview(body.data)
+      ) {
+        throw new Error(
+          isRecord(body) && typeof body.message === "string"
+            ? body.message
+            : "Unable to read this bank statement.",
+        );
+      }
+      setStatementBatchId(body.data.batchId);
+      setStatementConfidence(body.data.ocrConfidence);
+      setStatementWarning(body.data.ocrWarning ?? "");
+      setStatementBatchId(body.data.batchId);
+      setStatementConfidence(body.data.ocrConfidence);
+
+      const savedCategories = new Map(
+        body.data.duplicateRows.map((row) => [row.rowNumber, row.kind]),
+      );
+
+      const duplicateCount = body.data.duplicateCount;
+      const totalRows = body.data.rows.length;
+
+      const duplicateMessage =
+        duplicateCount > 0
+          ? duplicateCount === totalRows
+            ? `This bank statement has already been imported. All ${totalRows} transactions were previously imported. No duplicate entries will be added.`
+            : `${duplicateCount} of ${totalRows} transactions were already imported. Their saved categories have been restored.`
+          : "";
+
+      setStatementWarning(
+        [body.data.ocrWarning, duplicateMessage].filter(Boolean).join(" "),
+      );
+
+      setStatementRows(
+        body.data.rows.map((row) => {
+          const savedKind = savedCategories.get(row.rowNumber);
+          const alreadyImported = savedKind !== undefined;
+
+          return {
+            ...row,
+            direction: row.kind,
+            kind: savedKind ?? row.kind,
+            include: !alreadyImported,
+            alreadyImported,
+          };
+        }),
+      );
+    } catch (previewError) {
+      console.error("Unable to preview bank statement:", previewError);
+      setStatementError(
+        previewError instanceof Error
+          ? previewError.message
+          : "Unable to read this bank statement.",
+      );
+    } finally {
+      setStatementBusy(false);
+      event.target.value = "";
+    }
+  };
+
+  const importStatement = async (): Promise<void> => {
+    const rows = statementRows.filter(
+      (row) => row.include && !row.alreadyImported,
+    );
+
+    if (!statementBatchId || rows.length === 0) {
+      setStatementError("Select at least one valid statement row to import.");
+      return;
+    }
+    setStatementError("");
+    setStatementImportBusy(true);
+    try {
+      const response = await apiFetch("/api/bank-statement/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          batchId: statementBatchId,
+          rows: rows.map((row) => ({
+            rowNumber: row.rowNumber,
+            date: row.date,
+            description: row.description,
+            amount: row.amount,
+            kind: row.kind,
+            direction: row.direction,
+          })),
+        }),
+      });
+      const body: unknown = await response.json();
+      if (
+        !response.ok ||
+        !isRecord(body) ||
+        body.success !== true ||
+        !isRecord(body.data) ||
+        typeof body.data.imported !== "number" ||
+        typeof body.data.duplicates !== "number"
+      ) {
+        throw new Error(
+          isRecord(body) && typeof body.message === "string"
+            ? body.message
+            : "Unable to import the reviewed statement.",
+        );
+      }
+      const refreshedResponse = await apiFetch("/api/operations");
+      const refreshed: unknown = await refreshedResponse.json();
+      if (
+        !refreshedResponse.ok ||
+        !isRecord(refreshed) ||
+        !isOperationsData(refreshed.data)
+      ) {
+        throw new Error(
+          "Statement imported, but updated cash-flow data could not be reloaded.",
+        );
+      }
+      setProducts(refreshed.data.products);
+      setTransactions(refreshed.data.transactions);
+      setStatementRows([]);
+      setStatementBatchId("");
+      setStatementConfidence(null);
+      setStatementWarning("");
+      setNotice(
+        `Imported ${body.data.imported} statement rows; skipped ${body.data.duplicates} already imported. Only rows classified as sales, purchases, or expenses affect financial analytics; inventory changes only through product-linked transactions.`,
+      );
+    } catch (importError) {
+      console.error("Unable to import reviewed bank statement:", importError);
+      setStatementError(
+        importError instanceof Error
+          ? importError.message
+          : "Unable to import the reviewed statement.",
+      );
+    } finally {
+      setStatementImportBusy(false);
+    }
+  };
 
   const saveCashBalance = async (
     event: FormEvent<HTMLFormElement>,
@@ -511,6 +927,8 @@ export default function Operations() {
     const parsedAmount = Number(amount);
     const parsedQuantity = quantity.trim() ? Number(quantity) : null;
     const parsedProductId = productId ? Number(productId) : null;
+    const parsedUnitPrice =
+      parsedProductId !== null && unitPrice.trim() ? Number(unitPrice) : null;
     if (
       !Number.isFinite(parsedAmount) ||
       parsedAmount <= 0 ||
@@ -519,6 +937,10 @@ export default function Operations() {
       (parsedProductId === null) !== (parsedQuantity === null) ||
       (parsedQuantity !== null &&
         (!Number.isFinite(parsedQuantity) || parsedQuantity <= 0)) ||
+      (parsedProductId !== null &&
+        (parsedUnitPrice === null ||
+          !Number.isFinite(parsedUnitPrice) ||
+          parsedUnitPrice <= 0)) ||
       (kind === "EXPENSE" && parsedProductId !== null)
     ) {
       setError(
@@ -539,6 +961,7 @@ export default function Operations() {
           date: transactionDate,
           productId: parsedProductId,
           quantity: parsedQuantity,
+          unitPrice: parsedUnitPrice,
         }),
       });
       const body: unknown = await response.json();
@@ -551,6 +974,7 @@ export default function Operations() {
       setAmount("");
       setDescription("");
       setQuantity("");
+      setUnitPrice("");
       const refreshed: unknown = await (
         await apiFetch("/api/operations")
       ).json();
@@ -580,13 +1004,23 @@ export default function Operations() {
     setError("");
     const stock = Number(openingStock);
     const lowAt = Number(lowStockAt);
+    const parsedUnitCost = productUnitCost.trim()
+      ? Number(productUnitCost)
+      : null;
+    const parsedSalePrice = productSalePrice.trim()
+      ? Number(productSalePrice)
+      : null;
     if (
       !productName.trim() ||
       !unit.trim() ||
       !Number.isFinite(stock) ||
       stock < 0 ||
       !Number.isFinite(lowAt) ||
-      lowAt < 0
+      lowAt < 0 ||
+      (parsedUnitCost !== null &&
+        (!Number.isFinite(parsedUnitCost) || parsedUnitCost <= 0)) ||
+      (parsedSalePrice !== null &&
+        (!Number.isFinite(parsedSalePrice) || parsedSalePrice <= 0))
     ) {
       setError("Enter a product name, unit, and valid stock values.");
       return;
@@ -601,6 +1035,8 @@ export default function Operations() {
           unit: unit.trim(),
           openingStock: stock,
           lowStockAt: lowAt,
+          unitCost: parsedUnitCost,
+          salePrice: parsedSalePrice,
         }),
       });
       const body: unknown = await response.json();
@@ -620,6 +1056,8 @@ export default function Operations() {
       setProductName("");
       setUnit("");
       setOpeningStock("0");
+      setProductUnitCost("");
+      setProductSalePrice("");
       setNotice("Product added.");
     } catch (saveError) {
       console.error("Unable to add inventory product:", saveError);
@@ -630,6 +1068,71 @@ export default function Operations() {
       );
     } finally {
       setBusy(false);
+    }
+  };
+
+  const saveProductPrices = async (product: Product): Promise<void> => {
+    const edits = priceEdits[product.id] ?? {
+      unitCost: product.unitCost === null ? "" : String(product.unitCost),
+      salePrice: product.salePrice === null ? "" : String(product.salePrice),
+    };
+    const nextUnitCost = edits.unitCost.trim() ? Number(edits.unitCost) : null;
+    const nextSalePrice = edits.salePrice.trim()
+      ? Number(edits.salePrice)
+      : null;
+    if (
+      (nextUnitCost !== null &&
+        (!Number.isFinite(nextUnitCost) || nextUnitCost <= 0)) ||
+      (nextSalePrice !== null &&
+        (!Number.isFinite(nextSalePrice) || nextSalePrice <= 0))
+    ) {
+      setError("Enter a valid purchase cost and selling price.");
+      return;
+    }
+
+    setError("");
+    setPriceSavingId(product.id);
+    try {
+      const response = await apiFetch(`/api/products/${product.id}/prices`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          unitCost: nextUnitCost,
+          salePrice: nextSalePrice,
+        }),
+      });
+      const body: unknown = await response.json();
+      if (!response.ok || !isRecord(body) || body.success !== true) {
+        throw new Error(
+          isRecord(body) && typeof body.message === "string"
+            ? body.message
+            : "Unable to update product prices.",
+        );
+      }
+      setProducts((current) =>
+        current.map((item) =>
+          item.id === product.id
+            ? { ...item, unitCost: nextUnitCost, salePrice: nextSalePrice }
+            : item,
+        ),
+      );
+      setPriceEdits((current) => ({
+        ...current,
+        [product.id]: {
+          unitCost: nextUnitCost === null ? "" : String(nextUnitCost),
+          salePrice: nextSalePrice === null ? "" : String(nextSalePrice),
+        },
+      }));
+      setNotice(`Prices updated for ${product.name}.`);
+    } catch (priceError) {
+      console.error("Unable to update product prices:", priceError);
+      setError(
+        priceError instanceof Error
+          ? priceError.message
+          : "Unable to update product prices.",
+      );
+    } finally {
+      setPriceSavingId(null);
     }
   };
 
@@ -778,8 +1281,13 @@ export default function Operations() {
 
   const periodLabel =
     period === "day" ? "Today" : period === "week" ? "This week" : "This month";
-  const kindLabel = (value: Kind): string =>
-    value === "SALE" ? "Sale" : value === "PURCHASE" ? "Purchase" : "Expense";
+  const selectedStatementRows = statementRows.filter((row) => row.include);
+  const statementMoneyIn = selectedStatementRows
+    .filter((row) => row.direction === "BANK_IN")
+    .reduce((sum, row) => sum + row.amount, 0);
+  const statementMoneyOut = selectedStatementRows
+    .filter((row) => row.direction === "BANK_OUT")
+    .reduce((sum, row) => sum + row.amount, 0);
 
   return (
     <main className="min-h-screen bg-[#f3f6f4] text-[#132c27]">
@@ -890,6 +1398,55 @@ export default function Operations() {
                       {value}
                     </button>
                   ))}
+                </div>
+              </div>
+              <div className="mt-5 grid gap-4 rounded-2xl border border-white/15 border-l-4 border-l-amber-300 bg-white/[0.08] p-4 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] sm:items-center sm:px-5">
+                <div className="flex items-start gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-300/15 text-amber-200">
+                    <Sparkles aria-hidden="true" className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <p className="text-[11px] font-black uppercase tracking-[0.16em] text-amber-200">
+                      {briefCopy.eyebrow}
+                    </p>
+                    <h3 className="mt-1 text-base font-black tracking-tight text-white">
+                      {briefCopy.title}
+                    </h3>
+                    <p className="mt-1 text-sm leading-6 text-emerald-50/90">
+                      {briefCopy.summary(
+                        briefCopy.period[period],
+                        money(received),
+                        money(paid),
+                        money(closingCash),
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-col gap-3 border-t border-white/15 pt-4 sm:flex-row sm:items-center sm:justify-between sm:border-l sm:border-t-0 sm:pl-4 sm:pt-0">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-black uppercase tracking-[0.16em] text-emerald-200/80">
+                      {briefCopy.stockHeading}
+                    </p>
+                    <p className="mt-1 text-sm font-bold text-white">
+                      {stockStatus}
+                    </p>
+                    {stockNames && (
+                      <p className="mt-1 break-words text-xs leading-5 text-emerald-50/80">
+                        {stockNames}
+                        {additionalLowStockCount > 0 &&
+                          ` · +${additionalLowStockCount}`}
+                      </p>
+                    )}
+                  </div>
+                  <a
+                    href="#inventory"
+                    className="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-amber-300 px-3 text-xs font-black text-[#123b35] transition hover:bg-amber-200 focus:outline-none focus:ring-4 focus:ring-amber-200/30"
+                  >
+                    {lowStockProducts.length
+                      ? briefCopy.reviewStock
+                      : briefCopy.manageStock}
+                    <ArrowDownRight aria-hidden="true" className="h-4 w-4" />
+                  </a>
                 </div>
               </div>
               <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
@@ -1056,7 +1613,8 @@ export default function Operations() {
                 <div>
                   <h3 className="font-bold">Top products by recorded sales</h3>
                   <p className="mt-1 text-xs text-slate-500">
-                    Based on sales linked to inventory products
+                    Based on linked sales and the average cost recorded at sale
+                    time. Missing cost data is never guessed.
                   </p>
                 </div>
               </div>
@@ -1066,10 +1624,17 @@ export default function Operations() {
                     key={product.name}
                     className="flex flex-wrap justify-between gap-2 py-2 text-sm"
                   >
-                    <span className="font-semibold">
-                      {product.name} · {product.quantitySold} sold
+                    <span>
+                      <span className="font-semibold">
+                        {product.name} · {product.quantitySold} sold
+                      </span>
+                      <span className="block text-xs text-slate-500">
+                        Sales {money(product.salesRevenue)} · Gross profit{" "}
+                        {product.grossProfit === null
+                          ? "cost not recorded"
+                          : money(product.grossProfit)}
+                      </span>
                     </span>
-                    <span>{money(product.salesRevenue)}</span>
                   </div>
                 ))}
                 {snapshot.productPerformance.length === 0 && (
@@ -1080,8 +1645,244 @@ export default function Operations() {
               </div>
             </section>
 
+            <section className="mb-7 rounded-3xl border border-slate-200/80 bg-white p-5 shadow-sm shadow-slate-900/[0.03] sm:p-6">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="flex items-start gap-3">
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#e8f4ed] text-[#176b58]">
+                    <Landmark aria-hidden="true" className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <h2 className="text-lg font-black tracking-tight sm:text-xl">
+                      Bank statement insights
+                    </h2>
+                    <p className="mt-1 max-w-3xl text-sm leading-6 text-slate-500">
+                      Upload a CSV, PDF, or clear photo. Check every extracted
+                      row before import. You can classify a row for reports or
+                      keep it as cash-only if it is a transfer or unclear.
+                    </p>
+                  </div>
+                </div>
+                <label className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#123b35] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#19584e] focus-within:ring-4 focus-within:ring-[#16866f]/20">
+                  <Upload aria-hidden="true" className="h-4 w-4" />
+                  {statementBusy ? "Reading statement…" : "Choose statement"}
+                  <input
+                    type="file"
+                    accept=".csv,.pdf,.jpg,.jpeg,.png,.webp"
+                    disabled={statementBusy || statementImportBusy}
+                    onChange={(event) => void previewStatement(event)}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+              <p className="mt-3 text-xs leading-5 text-slate-500">
+                File is processed for preview and not saved. Only rows you
+                confirm are added. Check for transactions already recorded
+                manually; identical re-uploads are skipped.
+              </p>
+              {statementConfidence !== null && (
+                <p className="mt-2 text-xs font-semibold text-amber-800">
+                  OCR confidence: {statementConfidence}% · verify dates,
+                  descriptions, amounts and direction.
+                </p>
+              )}
+              {statementWarning && (
+                <p className="mt-2 rounded-xl bg-amber-50 p-3 text-xs font-semibold text-amber-900">
+                  {statementWarning}
+                </p>
+              )}
+              {statementError && (
+                <p
+                  role="alert"
+                  className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-800"
+                >
+                  {statementError}
+                </p>
+              )}
+              {statementRows.length > 0 && (
+                <div className="mt-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm font-bold text-slate-700">
+                      Review {statementRows.length} extracted rows · select the
+                      rows to import
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void importStatement()}
+                      disabled={
+                        isDemo ||
+                        statementImportBusy ||
+                        !statementRows.some(
+                          (row) => row.include && !row.alreadyImported,
+                        )
+                      }
+                      className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-[#16866f] px-4 text-sm font-bold text-white transition hover:bg-[#126e5b] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <CheckCircle2 aria-hidden="true" className="h-4 w-4" />
+                      {statementImportBusy ? "Importing…" : "Import selected"}
+                    </button>
+                  </div>
+                  <div className="mb-3 grid gap-2 text-sm sm:grid-cols-3">
+                    <p className="rounded-xl bg-emerald-50 p-3 font-semibold text-emerald-900">
+                      Selected money in: {money(statementMoneyIn)}
+                    </p>
+                    <p className="rounded-xl bg-amber-50 p-3 font-semibold text-amber-900">
+                      Selected money out: {money(statementMoneyOut)}
+                    </p>
+                    <p className="rounded-xl bg-slate-50 p-3 text-xs leading-5 text-slate-600">
+                      “Sale”, “Purchase”, or “Expense” updates financial
+                      analytics. Use cash-only for transfers and uncertain rows.
+                    </p>
+                  </div>
+                  <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                    <table className="min-w-[760px] w-full text-left text-sm">
+                      <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                        <tr>
+                          <th className="px-3 py-2">Import</th>
+                          <th className="px-3 py-2">Date</th>
+                          <th className="px-3 py-2">Details</th>
+                          <th className="px-3 py-2">Amount (₹)</th>
+                          <th className="px-3 py-2">Report category</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {statementRows.map((row, index) => (
+                          <tr key={`${row.rowNumber}-${index}`}>
+                            <td className="px-3 py-2">
+                              <input
+                                aria-label={`Import statement row ${row.rowNumber}`}
+                                type="checkbox"
+                                checked={row.include}
+                                disabled={row.alreadyImported}
+                                onChange={(event) =>
+                                  setStatementRows((current) =>
+                                    current.map((item, itemIndex) =>
+                                      itemIndex === index
+                                        ? {
+                                            ...item,
+                                            include: event.target.checked,
+                                          }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                              />
+                            </td>
+                            <td className="px-3 py-2">
+                              <input
+                                aria-label={`Date for row ${row.rowNumber}`}
+                                type="date"
+                                value={row.date}
+                                onChange={(event) =>
+                                  setStatementRows((current) =>
+                                    current.map((item, itemIndex) =>
+                                      itemIndex === index
+                                        ? { ...item, date: event.target.value }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                                className="min-h-9 rounded-lg border border-slate-200 px-2"
+                              />
+                            </td>
+                            <td className="px-3 py-2">
+                              <input
+                                aria-label={`Description for row ${row.rowNumber}`}
+                                maxLength={255}
+                                value={row.description}
+                                onChange={(event) =>
+                                  setStatementRows((current) =>
+                                    current.map((item, itemIndex) =>
+                                      itemIndex === index
+                                        ? {
+                                            ...item,
+                                            description: event.target.value,
+                                          }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                                className="min-h-9 w-full min-w-48 rounded-lg border border-slate-200 px-2"
+                              />
+                            </td>
+                            <td className="px-3 py-2">
+                              <input
+                                aria-label={`Amount for row ${row.rowNumber}`}
+                                type="number"
+                                min="0.01"
+                                step="0.01"
+                                value={row.amount}
+                                onChange={(event) =>
+                                  setStatementRows((current) =>
+                                    current.map((item, itemIndex) =>
+                                      itemIndex === index
+                                        ? {
+                                            ...item,
+                                            amount: Number(event.target.value),
+                                          }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                                className="min-h-9 w-32 rounded-lg border border-slate-200 px-2"
+                              />
+                            </td>
+                            <td className="px-3 py-2">
+                              <select
+                                aria-label={`Direction for row ${row.rowNumber}`}
+                                value={row.kind}
+                                disabled={row.alreadyImported}
+                                onChange={(event) =>
+                                  setStatementRows((current) =>
+                                    current.map((item, itemIndex) =>
+                                      itemIndex === index
+                                        ? {
+                                            ...item,
+                                            kind: event.target
+                                              .value as ActivityKind,
+                                          }
+                                        : item,
+                                    ),
+                                  )
+                                }
+                                className="min-h-9 rounded-lg border border-slate-200 px-2"
+                              >
+                                {row.direction === "BANK_IN" ? (
+                                  <>
+                                    <option value="BANK_IN">
+                                      Cash-only money in
+                                    </option>
+                                    <option value="SALE">Sale / revenue</option>
+                                  </>
+                                ) : (
+                                  <>
+                                    <option value="BANK_OUT">
+                                      Cash-only money out
+                                    </option>
+                                    <option value="PURCHASE">Purchase</option>
+                                    <option value="EXPENSE">Expense</option>
+                                  </>
+                                )}
+                              </select>
+                              {row.alreadyImported && (
+                                <p className="mt-1 text-xs font-semibold text-emerald-700">
+                                  ✓ Previously imported
+                                </p>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </section>
+
             <div className="grid items-start gap-5 lg:grid-cols-2">
-              <section className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-sm shadow-slate-900/[0.03] sm:p-6">
+              <section
+                id="inventory"
+                className="rounded-3xl border border-slate-200/80 bg-white p-5 shadow-sm shadow-slate-900/[0.03] sm:p-6"
+              >
                 <div className="flex items-start gap-3">
                   <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#e8f4ed] text-[#176b58]">
                     <ArrowUpRight aria-hidden="true" className="h-5 w-5" />
@@ -1104,10 +1905,34 @@ export default function Operations() {
                     <select
                       value={kind}
                       onChange={(event) => {
-                        setKind(event.target.value as Kind);
+                        const nextKind = event.target.value as Kind;
+                        setKind(nextKind);
                         if (event.target.value === "EXPENSE") {
                           setProductId("");
                           setQuantity("");
+                          setUnitPrice("");
+                          setAmount("");
+                        } else {
+                          const selectedProduct = products.find(
+                            (product) => String(product.id) === productId,
+                          );
+                          const defaultUnitPrice =
+                            nextKind === "SALE"
+                              ? selectedProduct?.salePrice
+                              : selectedProduct?.unitCost;
+                          setUnitPrice(
+                            defaultUnitPrice === null ||
+                              defaultUnitPrice === undefined
+                              ? ""
+                              : String(defaultUnitPrice),
+                          );
+                          if (selectedProduct && quantity) {
+                            const nextTotal =
+                              Number(quantity) * Number(defaultUnitPrice || 0);
+                            setAmount(
+                              nextTotal > 0 ? nextTotal.toFixed(2) : "",
+                            );
+                          }
                         }
                       }}
                       className="mt-1.5 block min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 font-normal outline-none transition focus:border-[#16866f] focus:ring-4 focus:ring-[#16866f]/10"
@@ -1118,7 +1943,7 @@ export default function Operations() {
                     </select>
                   </label>
                   <label className="text-base font-semibold">
-                    Amount (₹)
+                    Total amount (₹)
                     <input
                       type="number"
                       min="0.01"
@@ -1126,6 +1951,7 @@ export default function Operations() {
                       required
                       value={amount}
                       onChange={(event) => setAmount(event.target.value)}
+                      readOnly={Boolean(productId && kind !== "EXPENSE")}
                       className="mt-1.5 block min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 font-normal outline-none transition focus:border-[#16866f] focus:ring-4 focus:ring-[#16866f]/10"
                     />
                   </label>
@@ -1156,7 +1982,36 @@ export default function Operations() {
                     <select
                       disabled={kind === "EXPENSE"}
                       value={productId}
-                      onChange={(event) => setProductId(event.target.value)}
+                      onChange={(event) => {
+                        const nextProductId = event.target.value;
+                        setProductId(nextProductId);
+                        if (!nextProductId) {
+                          setQuantity("");
+                          setUnitPrice("");
+                          setAmount("");
+                          return;
+                        }
+                        const selectedProduct = products.find(
+                          (product) => String(product.id) === nextProductId,
+                        );
+                        const defaultUnitPrice =
+                          kind === "SALE"
+                            ? selectedProduct?.salePrice
+                            : selectedProduct?.unitCost;
+                        setUnitPrice(
+                          defaultUnitPrice === null ||
+                            defaultUnitPrice === undefined
+                            ? ""
+                            : String(defaultUnitPrice),
+                        );
+                        if (selectedProduct && quantity) {
+                          const nextTotal =
+                            Number(quantity) * Number(defaultUnitPrice || 0);
+                          setAmount(nextTotal > 0 ? nextTotal.toFixed(2) : "");
+                        } else if (!nextProductId) {
+                          setAmount("");
+                        }
+                      }}
                       className="mt-1.5 block min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 font-normal outline-none transition focus:border-[#16866f] focus:ring-4 focus:ring-[#16866f]/10 disabled:bg-slate-100"
                     >
                       <option value="">No linked product</option>
@@ -1168,6 +2023,32 @@ export default function Operations() {
                       ))}
                     </select>
                   </label>
+                  {productId && (
+                    <label className="text-base font-semibold">
+                      {kind === "SALE"
+                        ? "Actual selling price per unit (₹)"
+                        : "Purchase cost per unit (₹)"}
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        required
+                        value={unitPrice}
+                        onChange={(event) => {
+                          const nextUnitPrice = event.target.value;
+                          setUnitPrice(nextUnitPrice);
+                          const parsedQuantity = Number(quantity);
+                          const parsedPrice = Number(nextUnitPrice);
+                          setAmount(
+                            parsedQuantity > 0 && parsedPrice > 0
+                              ? (parsedQuantity * parsedPrice).toFixed(2)
+                              : "",
+                          );
+                        }}
+                        className="mt-1.5 block min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 font-normal outline-none transition focus:border-[#16866f] focus:ring-4 focus:ring-[#16866f]/10"
+                      />
+                    </label>
+                  )}
                   <label className="text-base font-semibold">
                     Quantity
                     <input
@@ -1176,7 +2057,17 @@ export default function Operations() {
                       step="0.001"
                       disabled={!productId || kind === "EXPENSE"}
                       value={quantity}
-                      onChange={(event) => setQuantity(event.target.value)}
+                      onChange={(event) => {
+                        const nextQuantity = event.target.value;
+                        setQuantity(nextQuantity);
+                        const parsedQuantity = Number(nextQuantity);
+                        const parsedPrice = Number(unitPrice);
+                        setAmount(
+                          parsedQuantity > 0 && parsedPrice > 0
+                            ? (parsedQuantity * parsedPrice).toFixed(2)
+                            : "",
+                        );
+                      }}
                       className="mt-1.5 block min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 font-normal outline-none transition focus:border-[#16866f] focus:ring-4 focus:ring-[#16866f]/10 disabled:bg-slate-100"
                     />
                   </label>
@@ -1247,6 +2138,28 @@ export default function Operations() {
                     onChange={(event) => setLowStockAt(event.target.value)}
                     className="min-h-11 rounded-xl border border-slate-200 px-3 py-2.5 outline-none transition placeholder:text-slate-400 focus:border-[#16866f] focus:ring-4 focus:ring-[#16866f]/10"
                   />
+                  <input
+                    aria-label="Purchase cost per unit"
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    placeholder="Buy cost / unit (₹)"
+                    value={productUnitCost}
+                    onChange={(event) => setProductUnitCost(event.target.value)}
+                    className="min-h-11 rounded-xl border border-slate-200 px-3 py-2.5 outline-none transition placeholder:text-slate-400 focus:border-[#16866f] focus:ring-4 focus:ring-[#16866f]/10"
+                  />
+                  <input
+                    aria-label="Default selling price per unit"
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    placeholder="Default sell price / unit (₹)"
+                    value={productSalePrice}
+                    onChange={(event) =>
+                      setProductSalePrice(event.target.value)
+                    }
+                    className="min-h-11 rounded-xl border border-slate-200 px-3 py-2.5 outline-none transition placeholder:text-slate-400 focus:border-[#16866f] focus:ring-4 focus:ring-[#16866f]/10"
+                  />
                   <button
                     disabled={busy}
                     className="min-h-12 rounded-xl border border-[#123b35] px-4 py-3 font-bold text-[#123b35] transition hover:bg-[#f2f8f4] focus:outline-none focus:ring-4 focus:ring-[#16866f]/15 disabled:cursor-wait disabled:opacity-50 sm:col-span-2"
@@ -1257,22 +2170,92 @@ export default function Operations() {
                 <ul className="mt-5 divide-y divide-slate-100">
                   {products.map((product) => {
                     const stock = stockFor(product, transactions);
+                    const edits = priceEdits[product.id];
                     return (
-                      <li
-                        key={product.id}
-                        className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm"
-                      >
-                        <span className="font-semibold">{product.name}</span>
-                        <span
-                          className={
-                            stock <= product.lowStockAt
-                              ? "rounded-full bg-amber-50 px-3 py-1 font-bold text-amber-800"
-                              : "rounded-full bg-emerald-50 px-3 py-1 font-semibold text-emerald-800"
-                          }
-                        >
-                          {stock} {product.unit}
-                          {stock <= product.lowStockAt ? " · Low stock" : ""}
-                        </span>
+                      <li key={product.id} className="space-y-3 py-3 text-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <span className="font-semibold">{product.name}</span>
+                          <span
+                            className={
+                              stock <= product.lowStockAt
+                                ? "rounded-full bg-amber-50 px-3 py-1 font-bold text-amber-800"
+                                : "rounded-full bg-emerald-50 px-3 py-1 font-semibold text-emerald-800"
+                            }
+                          >
+                            {stock} {product.unit}
+                            {stock <= product.lowStockAt ? " · Low stock" : ""}
+                          </span>
+                        </div>
+                        <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                          <label className="text-xs font-semibold text-slate-600">
+                            Buy cost / {product.unit} (₹)
+                            <input
+                              aria-label={`Buy cost per ${product.unit} for ${product.name}`}
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              value={
+                                edits?.unitCost ??
+                                (product.unitCost === null
+                                  ? ""
+                                  : String(product.unitCost))
+                              }
+                              onChange={(event) =>
+                                setPriceEdits((current) => ({
+                                  ...current,
+                                  [product.id]: {
+                                    unitCost: event.target.value,
+                                    salePrice:
+                                      current[product.id]?.salePrice ??
+                                      (product.salePrice === null
+                                        ? ""
+                                        : String(product.salePrice)),
+                                  },
+                                }))
+                              }
+                              className="mt-1 block min-h-10 w-full rounded-lg border border-slate-200 px-2.5 text-sm font-normal text-slate-900"
+                            />
+                          </label>
+                          <label className="text-xs font-semibold text-slate-600">
+                            Default sell / {product.unit} (₹)
+                            <input
+                              aria-label={`Default sale price per ${product.unit} for ${product.name}`}
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              value={
+                                edits?.salePrice ??
+                                (product.salePrice === null
+                                  ? ""
+                                  : String(product.salePrice))
+                              }
+                              onChange={(event) =>
+                                setPriceEdits((current) => ({
+                                  ...current,
+                                  [product.id]: {
+                                    unitCost:
+                                      current[product.id]?.unitCost ??
+                                      (product.unitCost === null
+                                        ? ""
+                                        : String(product.unitCost)),
+                                    salePrice: event.target.value,
+                                  },
+                                }))
+                              }
+                              className="mt-1 block min-h-10 w-full rounded-lg border border-slate-200 px-2.5 text-sm font-normal text-slate-900"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            disabled={isDemo || priceSavingId === product.id}
+                            onClick={() => void saveProductPrices(product)}
+                            className="min-h-10 rounded-lg border border-[#123b35] px-3 text-xs font-bold text-[#123b35] hover:bg-[#f2f8f4] disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {priceSavingId === product.id
+                              ? "Saving…"
+                              : "Save prices"}
+                          </button>
+                        </div>
                       </li>
                     );
                   })}
@@ -1336,7 +2319,7 @@ export default function Operations() {
                     <p className="font-bold">Draft · review before saving</p>
                     <p className="mt-1 text-sm">
                       {[
-                        draft.kind && kindLabel(draft.kind),
+                        draft.kind && activityLabel(draft.kind),
                         draft.amount !== null && money(draft.amount),
                         draft.description,
                         draft.productName,
@@ -1442,9 +2425,9 @@ export default function Operations() {
                   >
                     <div className="flex min-w-0 items-center gap-3">
                       <span
-                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${item.kind === "SALE" ? "bg-emerald-50 text-emerald-700" : item.kind === "PURCHASE" ? "bg-amber-50 text-amber-700" : "bg-rose-50 text-rose-700"}`}
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${item.kind === "SALE" || item.kind === "BANK_IN" ? "bg-emerald-50 text-emerald-700" : item.kind === "PURCHASE" ? "bg-amber-50 text-amber-700" : "bg-rose-50 text-rose-700"}`}
                       >
-                        {item.kind === "SALE" ? (
+                        {item.kind === "SALE" || item.kind === "BANK_IN" ? (
                           <ArrowUpRight
                             aria-hidden="true"
                             className="h-5 w-5"
@@ -1461,14 +2444,16 @@ export default function Operations() {
                           {item.description}
                         </span>
                         <span className="mt-0.5 block text-xs text-slate-500">
-                          {kindLabel(item.kind)} · {item.date}
+                          {activityLabel(item.kind)} · {item.date}
                         </span>
                       </span>
                     </div>
                     <strong
-                      className={`shrink-0 text-base ${item.kind === "SALE" ? "text-emerald-700" : "text-slate-800"}`}
+                      className={`shrink-0 text-base ${item.kind === "SALE" || item.kind === "BANK_IN" ? "text-emerald-700" : "text-slate-800"}`}
                     >
-                      {item.kind === "SALE" ? "+" : "−"}
+                      {item.kind === "SALE" || item.kind === "BANK_IN"
+                        ? "+"
+                        : "−"}
                       {money(item.amount)}
                     </strong>
                   </div>
@@ -1516,7 +2501,7 @@ function Summary({
         </p>
       </div>
       <p
-        className={`mt-3 break-words text-xl font-black tracking-tight sm:text-2xl ${dark ? "text-white" : "text-[#123b35]"}`}
+        className={`mt-3 wrap-break-word text-xl font-black tracking-tight sm:text-2xl ${dark ? "text-white" : "text-[#123b35]"}`}
       >
         {value}
       </p>
